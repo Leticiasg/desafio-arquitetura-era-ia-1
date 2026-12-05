@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/extraction",
+  "request": {
+    "ticket_id": "TK-00030",
+    "text": "Recebi a cortina blackout e o aparelho não liga, pedido 687783. Gostaria de saber como funciona o processo. Moro em Campinas, caso ajude. Obrigado desde já."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00030",
+    "order_number": "#687783",
+    "product": "cortina blackout"
+  }
+}

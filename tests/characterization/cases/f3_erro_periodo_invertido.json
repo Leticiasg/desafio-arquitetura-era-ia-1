@@ -1,0 +1,11 @@
+{
+  "path": "/reports/topics",
+  "request": {
+    "start": "2026-08-02",
+    "end": "2026-08-01"
+  },
+  "status": 422,
+  "body": {
+    "detail": "A data inicial é posterior à data final"
+  }
+}

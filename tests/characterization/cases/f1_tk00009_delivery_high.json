@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/classification",
+  "request": {
+    "ticket_id": "TK-00009",
+    "text": "O rastreio diz que o pedido foi extraviado no centro de distribuição. Se não resolverem hoje vou cancelar a compra. Aguardo retorno. Moro em Campinas, caso ajude."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00009",
+    "category": "delivery",
+    "priority": "high"
+  }
+}

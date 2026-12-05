@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/classification",
+  "request": {
+    "ticket_id": "TK-00065",
+    "text": "Quero trocar a sandália rasteira por outro tamanho, o pedido #870881 veio pequeno. Aguardo retorno. Obrigado desde já. Sou cliente da loja há bastante tempo."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00065",
+    "category": "exchange_return",
+    "priority": "medium"
+  }
+}

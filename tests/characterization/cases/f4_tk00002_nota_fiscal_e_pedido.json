@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/extraction",
+  "request": {
+    "ticket_id": "TK-00002",
+    "text": "Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065. Sou cliente da loja há bastante tempo. Fico no aguardo de uma solução."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00002",
+    "order_number": "#605065",
+    "product": null
+  }
+}

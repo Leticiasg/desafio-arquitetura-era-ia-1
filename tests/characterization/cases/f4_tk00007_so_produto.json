@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/extraction",
+  "request": {
+    "ticket_id": "TK-00007",
+    "text": "Não consigo acompanhar o rastreio da entrega de o notebook 14 polegadas. Fico no aguardo de uma solução. Podem me ajudar, por favor? Já tentei resolver pelo chat, sem sucesso."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00007",
+    "order_number": null,
+    "product": "notebook 14 polegadas"
+  }
+}

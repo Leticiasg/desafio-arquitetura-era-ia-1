@@ -1,0 +1,22 @@
+{
+  "path": "/tickets/reply-suggestion",
+  "request": {
+    "text": "Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065. Sou cliente da loja há bastante tempo. Fico no aguardo de uma solução."
+  },
+  "status": 422,
+  "body": {
+    "detail": [
+      {
+        "type": "missing",
+        "loc": [
+          "body",
+          "ticket_id"
+        ],
+        "msg": "Field required",
+        "input": {
+          "text": "Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065. Sou cliente da loja há bastante tempo. Fico no aguardo de uma solução."
+        }
+      }
+    ]
+  }
+}

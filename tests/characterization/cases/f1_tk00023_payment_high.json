@@ -1,0 +1,13 @@
+{
+  "path": "/tickets/classification",
+  "request": {
+    "ticket_id": "TK-00023",
+    "text": "Paguei o pedido nº 611174 via pix e o pagamento não foi reconhecido. Vou abrir uma reclamação no Procon. Fico no aguardo de uma solução. Já tentei resolver pelo chat, sem sucesso."
+  },
+  "status": 200,
+  "body": {
+    "ticket_id": "TK-00023",
+    "category": "payment",
+    "priority": "high"
+  }
+}
