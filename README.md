@@ -134,3 +134,53 @@ Os testes zeram o provider simulado e repetem, pela borda, 17 requisições cuja
 - Pelo menos um caso de entrada inválida (`422`) por funcionalidade.
 
 Tudo leva cerca de 1 minuto.
+
+### Medir o acoplamento
+
+O script `metrics/coupling.py` usa só a biblioteca padrão do Python. Ele lê a pasta `app/helpdesk` de qualquer versão do código e grava, em `metrics/results/`, uma tabela CSV e um gráfico SVG com o nome escolhido. Para medir uma tag sem sair da versão atual, crie uma cópia de trabalho da tag em outra pasta (`git worktree`), rode o script atual sobre ela e apague a cópia. Exemplo com a `v1-coupled`:
+
+```bash
+git worktree add ../v1 v1-coupled
+uv run --no-project --python 3.12 python metrics/coupling.py ../v1/app/helpdesk v1-coupled
+git worktree remove ../v1
+```
+
+O que cada número significa está na seção Métrica.
+
+## Métrica
+
+A métrica mostra quanto cada arquivo `.py` de `app/helpdesk/` (cada um é um componente) depende dos outros e quanto os outros dependem dele. As contas são estas:
+
+- Ce (dependências de saída): quantos outros componentes ele importa.
+- Ca (dependências de entrada): quantos outros componentes o importam.
+- I, a instabilidade: `Ce / (Ce + Ca)`, ou 0 quando os dois são zero. Perto de 0, o componente é usado por muitos e não usa ninguém, então qualquer mudança nele afeta muita gente. Perto de 1, ele usa muitos e ninguém o usa, então pode mudar à vontade.
+- A, a abstração: a fração das classes do arquivo que são só contrato. Um contrato é uma classe que diz quais funções existem e o que recebem e devolvem, sem dizer como funcionam; quem o usa não depende do código que faz o trabalho. Conta como contrato a classe que herda diretamente de `typing.Protocol` ou `abc.ABC`. Sem classes no arquivo, A é 0. Um componente com A perto de 0 é chamado de concreto (só tem implementação); com A perto de 1, de abstrato (só define contratos).
+- D, a distância até a Main Sequence: `|A + I - 1|`. A Main Sequence é a reta `A + I = 1` do gráfico, onde fica o equilíbrio: quem é muito usado deveria ser abstrato, e quem é concreto deveria ser pouco usado.
+- Zona de dor: componente concreto (A < 0,5), muito usado (I < 0,5) e longe da reta (D ≥ 0,5). É difícil de mudar, porque qualquer mudança nele mexe em quem depende dele.
+
+Os imports que contam são os que apontam para outro arquivo de `app/helpdesk/`, em qualquer lugar do código, inclusive dentro de funções. Bibliotecas externas e a biblioteca padrão não entram na conta. Os valores são arredondados para 2 casas, com o meio para cima (0,125 vira 0,13).
+
+### v1-coupled
+
+Resultado em [`metrics/results/v1-coupled.csv`](metrics/results/v1-coupled.csv) e no gráfico [`metrics/results/v1-coupled.svg`](metrics/results/v1-coupled.svg):
+
+| Componente | Ca | Ce | I | A | D | Zona de dor |
+|---|---|---|---|---|---|---|
+| classification | 1 | 3 | 0,75 | 0,00 | 0,25 | não |
+| config | 6 | 0 | 0,00 | 0,00 | 1,00 | sim |
+| extraction | 1 | 3 | 0,75 | 0,00 | 0,25 | não |
+| llm | 4 | 1 | 0,20 | 0,00 | 0,80 | sim |
+| main | 0 | 5 | 1,00 | 0,00 | 0,00 | não |
+| report | 1 | 4 | 0,80 | 0,00 | 0,20 | não |
+| schemas | 5 | 0 | 0,00 | 0,00 | 1,00 | sim |
+| suggestion | 1 | 3 | 0,75 | 0,00 | 0,25 | não |
+| tickets | 1 | 1 | 0,50 | 0,00 | 0,50 | não (I não é menor que 0,5) |
+
+Nenhum arquivo da v1 tem contrato (A = 0 em todos), então todos os pontos ficam na linha de baixo do gráfico. Três componentes caem na zona de dor:
+
+- `config` é importado por 6 dos outros 8 arquivos e guarda as chaves, os endereços e os nomes dos modelos dos dois providers. Por isso, trocar um modelo ou uma chave mexe num arquivo do qual 6 outros dependem.
+- `llm` é usado pelas quatro funcionalidades e não tem contrato (A = 0): as funcionalidades chamam direto `call_openai` e `call_anthropic`, que usam o SDK de cada provider. Elas dependem, portanto, de qual provider atende cada uma. Trocar o provider de uma funcionalidade mexe em `llm` e na funcionalidade que o chama.
+- `schemas` é importado por 5 arquivos. Ele guarda só os formatos de entrada e de saída das rotas, que são o contrato do helpdesk e quase nunca mudam.
+
+`main` fica no ponto ideal (I = 1, D = 0): monta a aplicação, importa as funcionalidades, e ninguém o importa.
+
