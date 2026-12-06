@@ -1,6 +1,6 @@
 # 0004. Timeout, novas tentativas e fallback no gateway, com modelo fraco decidido por funcionalidade
 
-- Status: aceita
+- Status: aceita; timeout da F2 e resposta da F4 revistos em 2026-12-06, junto com o [ADR 0007](0007-modo-de-execucao.md)
 - Data: 2026-12-06
 - Nível: solução
 
@@ -45,7 +45,7 @@ Timeout por capacidade, válido para todos os destinos dela. Ele parte do tempo 
 | `ticket-classification` | 1,1 s | 5 s |
 | `order-extraction` | 1,1 s | 5 s |
 | `topics-report` | 9,8 s por lote | 20 s |
-| `reply-suggestion` | 16 s | 25 s |
+| `reply-suggestion` | 16 s para o texto inteiro; 0,8 s até o primeiro trecho | 5 s de espera por trecho (`stream_timeout`), porque a F2 é chamada em streaming |
 
 Com esses números, a F1 com o primário travado leva no pior caso 5 s mais uma chamada ao outro `large`, bem abaixo dos 15 s exigidos.
 
@@ -68,8 +68,9 @@ O resultado vai para uma automação de troca e devolução, sem uma pessoa conf
 ## Consequências
 
 - Cada destino recebe no máximo 2 chamadas por pedido. Com os dois `large` em erro, a F1 faz até 5 chamadas ao provider (2 + 2 + 1 no `mini`).
-- Sem nenhum `large`, F1, F2 e F3 respondem `200` com a saída do `mini`; F4 responde `500`. Hoje esse `500` chega a quem pediu como o texto `Internal Server Error`, sem motivo: a aplicação não trata o erro do gateway.
-- A F2 tem timeout de 25 s porque a resposta inteira leva 16 s. Se o provider dela travar, o fallback começa aos 25 s e a resposta passa dos 30 s da borda. O tempo da F2 depende do modo de execução dela.
+- Sem nenhum `large`, F1, F2 e F3 respondem com a saída do `mini`; F4 responde `503` com o motivo no corpo. A aplicação converte a falha do gateway num erro explícito.
+- Na F2, em streaming, o gateway espera no máximo 5 s por um trecho. Com o provider primário travado, o fallback começa aos 5 s, antes de qualquer texto ter sido enviado, e o atendente recebe o texto do outro provider.
+- Na F2, depois que o primeiro trecho saiu, o gateway não troca de destino: um erro no meio do texto chega ao atendente como evento `error` ([ADR 0007](0007-modo-de-execucao.md)).
 - A F3 faz uma chamada por lote; cada lote passa pelo fallback de forma independente.
 - Os nomes dos destinos (`-alt`, `-weak`) e a ordem ficam em `router_settings.fallbacks`, em `gateway/config.yaml`.
 
@@ -78,7 +79,7 @@ O resultado vai para uma automação de troca e devolução, sem uma pessoa conf
 Medido pela borda em 2026-12-06, com o `/admin/calls` zerado antes de cada caso:
 
 - OpenAI inteira em `error_500`: F1 respondeu `200` em 3,6 s. No `/admin/calls`: `gpt-fake-large 500`, `gpt-fake-large 500`, `claude-fake-large 200`. A F4 fez o mesmo caminho. Com a Anthropic em `error_500`, F2 e F3 foram para o `gpt-fake-large` depois de duas chamadas `500` ao `claude-fake-large`.
-- Os dois `large` em `error_500`: F1 `200` em 5,5 s (`gpt-fake-large` 500 ×2, `claude-fake-large` 500 ×2, `gpt-fake-mini` 200); F2 `200` em 7,2 s, com o `claude-fake-mini`; F3 `200` em 7,1 s, com o `claude-fake-mini`; F4 `500` em 4,7 s, depois de 2 chamadas a cada `large` e nenhuma a um `mini`.
+- Os dois `large` em `error_500`: F1 `200` em 5,5 s (`gpt-fake-large` 500 ×2, `claude-fake-large` 500 ×2, `gpt-fake-mini` 200); F2 `200` em 7,2 s, com o `claude-fake-mini`; F3 `200` em 7,1 s, com o `claude-fake-mini`; F4 `500` em 4,7 s, depois de 2 chamadas a cada `large` e nenhuma a um `mini` (depois da revisão, a mesma situação dá `503` com motivo: medido em 5,2 s).
 - OpenAI em `timeout`: F1 `200` em 6,2 s, com uma chamada ao `gpt-fake-large` (sem resposta) e uma ao `claude-fake-large`.
 - OpenAI em `error_429`: F1 `200` em 6,1 s; as duas chamadas ao `gpt-fake-large` ficaram 2,6 s uma da outra, respeitando o `Retry-After`.
 

@@ -21,6 +21,8 @@ Na v2 (tag `v2-decoupled`), a aplicação deixou de falar direto com a OpenAI e 
 
 O gateway também cuida das falhas. Cada chamada tem um tempo máximo, pode ser repetida uma vez em erros passageiros e, se o provider continuar falhando, vai para o modelo grande equivalente do outro provider. Quando um provider cai, as quatro funcionalidades continuam respondendo, agora pelo outro. Se os dois modelos grandes estiverem fora, classificação, sugestão e relatório respondem com o modelo pequeno, e a extração falha, porque o modelo pequeno erra o número do pedido (ver Capacidades e fallback).
 
+A versão atual (a branch `main`) também muda a forma de entregar duas funcionalidades. A classificação e a extração continuam síncronas: a resposta traz o resultado. A sugestão de resposta chega aos poucos, à medida que o modelo escreve, e o atendente vê o primeiro trecho em menos de 1 s. O relatório de temas virou um pedido que é aceito na hora e processado em segundo plano: quem pede recebe um endereço para consultar o andamento e, no fim, o relatório. Os detalhes e os comandos estão em Fluxos de cada funcionalidade.
+
 ### Como o ambiente funciona
 
 O ambiente roda em Docker. O arquivo `compose.yaml` sobe cinco serviços, cada um no seu container:
@@ -41,9 +43,12 @@ O ambiente roda em Docker. O arquivo `compose.yaml` sobe cinco serviços, cada u
 | Código | Significado aqui |
 |---|---|
 | `200` | Deu certo. |
+| `202` | Pedido aceito, mas ainda não processado. Usado pelo relatório (F3) na versão atual. |
+| `303` | O resultado está em outro endereço, indicado no cabeçalho `Location`. Usado quando o relatório fica pronto. |
 | `422` | A entrada é inválida (campo faltando, texto vazio, data impossível). A aplicação recusa o pedido sem chamar o modelo. |
 | `429` | O provider recusou porque o limite de requisições foi excedido. Ele manda junto o cabeçalho `Retry-After`, com quantos segundos esperar antes de tentar de novo. |
 | `500` | Erro interno. No provider, é a falha simulada. Na aplicação, é o que quem fez o pedido recebe quando um erro não foi tratado. |
+| `503` | Na versão atual, a aplicação devolve esse código, com o motivo no corpo, quando nenhum modelo aceitável respondeu. |
 | `504` | Tempo esgotado. O nginx da borda devolve esse código quando a aplicação passa 30 s sem responder. |
 
 Na v1, quando um provider cai, as funcionalidades que usam esse provider param, e as outras seguem. Com a OpenAI em erro, F1 e F4 devolvem `500`, e F2 e F3 funcionam. Quando um provider trava, quem fez o pedido recebe `504` depois de 30 s, mas a aplicação continua esperando o provider por vários minutos e ainda repete a chamada.
@@ -129,7 +134,7 @@ cp .env.example .env && docker compose up -d --build --wait
 
 O comando só termina quando todos os serviços estão prontos. Nas medições feitas, a subida levou de 26 s a 40 s, quase tudo esperando o gateway, que prepara o banco e cria as chaves virtuais antes de se declarar pronto. Os valores do `.env.example` servem só para este ambiente local. O banco do gateway não fica guardado entre subidas: depois de um `docker compose down`, a próxima subida começa com o banco vazio e recria as chaves.
 
-Os testes de caracterização gravam o que a aplicação responde hoje e conferem se ela continua respondendo igual. Com eles, dá para reorganizar o código com a garantia de que, para quem usa, nada mudou. Eles rodam com um comando, em Python 3.12, usando o [uv](https://docs.astral.sh/uv/) (um gerenciador de pacotes Python, que precisa estar instalado; ele baixa o Python 3.12, o `pytest` e o `httpx` para um ambiente separado, sem mexer no Python do sistema), contra a aplicação já rodando:
+Os testes de caracterização gravam o que a aplicação respondia na v1 e conferem se ela continua respondendo igual. Com eles, dá para reorganizar o código com a garantia de que, para quem usa, nada mudou. Eles rodam com um comando, em Python 3.12, usando o [uv](https://docs.astral.sh/uv/) (um gerenciador de pacotes Python, que precisa estar instalado; ele baixa o Python 3.12, o `pytest` e o `httpx` para um ambiente separado, sem mexer no Python do sistema), contra a aplicação já rodando:
 
 ```bash
 uv run --no-project --python 3.12 --with-requirements tests/characterization/requirements.txt pytest -p no:cacheprovider tests/characterization
@@ -143,7 +148,21 @@ Os testes zeram o provider simulado e repetem, pela borda, 17 requisições cuja
 - F3: o período de 01/08 a 02/08, com 274 tickets em dois lotes. O mês inteiro não cabe nos 30 s da borda na v1.
 - Pelo menos um caso de entrada inválida (`422`) por funcionalidade.
 
-Tudo leva cerca de 1 minuto.
+Tudo leva cerca de 1 minuto. Eles passam nas tags `v1-coupled` e `v2-decoupled`. Na versão atual, 15 passam e 3 falham de propósito: os dois casos da sugestão e o do relatório, porque essas duas funcionalidades mudaram a forma de entregar o resultado (ver Fluxos de cada funcionalidade). Os testes de caracterização ficam como registro do comportamento antigo e não foram alterados.
+
+O contrato atual é conferido por outros testes, em `tests/contract/`, que reaproveitam as respostas gravadas na v1 como valor esperado:
+
+```bash
+uv run --no-project --python 3.12 --with-requirements tests/characterization/requirements.txt pytest -p no:cacheprovider tests/contract
+```
+
+São 21 testes, que levam cerca de 1,5 minuto:
+
+- F1 e F4: os mesmos casos gravados, com o mesmo corpo.
+- F2: o texto montado com todos os trechos do stream é igual à sugestão gravada, e o stream termina com o evento `end`.
+- F3: o pedido de 01/08 a 02/08 é aceito com `202`, o status chega a `303`, e o relatório é igual ao gravado.
+- Entradas inválidas continuam com o mesmo `422`.
+- Falhas provocadas no provider simulado: a extração responde `503` sem nenhum modelo grande; a sugestão termina com o evento `error` quando o provider corta o texto no meio; o relatório chega a `failed` com os dois providers em erro.
 
 ### Medir o acoplamento
 
@@ -225,6 +244,26 @@ Resultado em [`metrics/results/v2-decoupled.csv`](metrics/results/v2-decoupled.c
 - `gateway_client` e `tickets` estão no limite (I = 0,50). Se outro arquivo além do `main` passar a importá-los, eles entram na zona de dor.
 - `schemas` não mudou. Ele guarda só os formatos de entrada e de saída das rotas, que só mudam se o próprio helpdesk mudar, e ficou fora da refatoração.
 
+### main
+
+Resultado em [`metrics/results/main.csv`](metrics/results/main.csv) e no gráfico [`metrics/results/main.svg`](metrics/results/main.svg):
+
+| Componente | Ca | Ce | I | A | D | Zona de dor |
+|---|---|---|---|---|---|---|
+| classification | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| extraction | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| gateway_client | 1 | 1 | 0,50 | 0,00 | 0,50 | não (I não é menor que 0,5) |
+| main | 0 | 7 | 1,00 | 0,00 | 0,00 | não |
+| ports | 6 | 0 | 0,00 | 0,67 | 0,33 | não |
+| report | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| schemas | 5 | 0 | 0,00 | 0,00 | 1,00 | sim |
+| suggestion | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| tickets | 1 | 1 | 0,50 | 0,00 | 0,50 | não (I não é menor que 0,5) |
+
+As dependências entre os arquivos são as mesmas da v2. A única mudança é em `ports`, que ganhou a classe `GenerationError`, o erro que o `gateway_client` levanta quando o gateway não responde. Ela é uma classe concreta ao lado dos dois contratos, então A caiu de 1 para 0,67 (2 de 3 classes), e D subiu de 0 para 0,33. As funcionalidades tratam esse erro sem importar nada do SDK. Os streams e as tarefas do relatório ficaram dentro dos arquivos que já existiam (`gateway_client`, `suggestion` e `report`).
+
+O código que chama o gateway continua num único arquivo, `app/helpdesk/gateway_client.py`, que só o `main` importa. Na `main`, só `schemas` fica na zona de dor.
+
 ## Capacidades e fallback
 
 A aplicação pede texto ao gateway pelo nome de uma capacidade, uma por funcionalidade. Em [`gateway/config.yaml`](gateway/config.yaml), cada capacidade tem até três destinos, tentados nesta ordem: o modelo primário; o fallback técnico, que é o modelo grande equivalente no outro provider; e o modelo fraco, o `mini`, só onde ele foi aceito. As decisões estão nos registros [0002](docs/adr/0002-capacidades-logicas.md) e [0004](docs/adr/0004-resiliencia-e-fallback.md).
@@ -232,20 +271,20 @@ A aplicação pede texto ao gateway pelo nome de uma capacidade, uma por funcion
 | Capacidade | Funcionalidade | Primário | Fallback técnico | Modelo fraco | Timeout por chamada | Chamadas no máximo, por destino |
 |---|---|---|---|---|---|---|
 | `ticket-classification` | F1 | `gpt-fake-large` | `claude-fake-large` | `gpt-fake-mini` | 5 s | 2 / 2 / 2 |
-| `reply-suggestion` | F2 | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` | 25 s | 2 / 2 / 2 |
+| `reply-suggestion` | F2 | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` | 5 s de espera por trecho do stream | 2 / 2 / 2 |
 | `topics-report` | F3 (por lote) | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` | 20 s | 2 / 2 / 2 |
 | `order-extraction` | F4 | `gpt-fake-large` | `claude-fake-large` | não usa: falha | 5 s | 2 / 2 / – |
 
-As 2 chamadas por destino valem para erro `500`, `503` e `429`. Entre a primeira e a segunda, o gateway espera cerca de meio segundo, ou o tempo pedido pelo provider no cabeçalho `Retry-After`. Quando a chamada passa do timeout, o gateway não repete: vai direto para o próximo destino. A aplicação não repete nada por conta própria.
+As 2 chamadas por destino valem para erro `500`, `503` e `429`. Entre a primeira e a segunda, o gateway espera cerca de meio segundo, ou o tempo pedido pelo provider no cabeçalho `Retry-After`. Quando a chamada passa do timeout, o gateway não repete: vai direto para o próximo destino. A aplicação não repete nada por conta própria, mas também tem um limite: espera o gateway por no máximo 12 s na classificação e na extração, 10 s entre trechos na sugestão e 50 s por lote no relatório.
 
 ### Sem nenhum modelo grande disponível
 
 | Funcionalidade | O que acontece | Status |
 |---|---|---|
 | F1, classificação | Responde com o `gpt-fake-mini`. Nas 300 comparações feitas, a classificação foi igual à do modelo grande. | `200` |
-| F2, sugestão | Responde com o `claude-fake-mini`: as mesmas frases, num texto mais curto (cerca de 1.000 caracteres, contra 2.400). | `200` |
-| F3, relatório | Responde com o `claude-fake-mini`. Nos 34 lotes de agosto, o resultado foi igual ao do modelo grande. | `200` |
-| F4, extração | Falha. O `mini` troca o número do pedido pelo da nota fiscal em 45 de 184 tickets, e o resultado vai para uma automação sem conferência humana. Quem pediu recebe o texto `Internal Server Error`. | `500` |
+| F2, sugestão | Responde com o `claude-fake-mini`, em stream: as mesmas frases, num texto mais curto (cerca de 1.000 caracteres, contra 2.400). | `200` |
+| F3, relatório | Gera o relatório com o `claude-fake-mini`. Nos 34 lotes de agosto, o resultado foi igual ao do modelo grande. | `202` no pedido e `303` no status quando fica pronto |
+| F4, extração | Falha. O `mini` troca o número do pedido pelo da nota fiscal em 45 de 184 tickets, e o resultado vai para uma automação sem conferência humana. Quem pediu recebe `{"detail": "Não foi possível extrair os dados do pedido agora; tente a extração de novo mais tarde"}`. | `503` |
 
 ### Como provocar cada caso
 
@@ -275,7 +314,7 @@ curl -s -w "  status=%{http_code}\n" -X POST localhost:8000/tickets/extraction -
 curl -s "localhost:8090/admin/calls?last=20"
 ```
 
-Resultado medido: a F1 respondeu `200` depois de 2 chamadas a cada modelo grande e 1 ao `gpt-fake-mini`. A F4 respondeu `500` depois de 2 chamadas a cada modelo grande, sem chamar nenhum `mini`. Nas mesmas condições, a F2 e a F3 responderam `200` com o `claude-fake-mini`.
+Resultado medido: a F1 respondeu `200` depois de 2 chamadas a cada modelo grande e 1 ao `gpt-fake-mini`. A F4 respondeu `503`, com o motivo, depois de 2 chamadas a cada modelo grande, sem chamar nenhum `mini`. Nas mesmas condições, a sugestão chegou em stream e o relatório ficou pronto, os dois com o `claude-fake-mini`.
 
 Provider primário da F1 travado:
 
@@ -332,3 +371,96 @@ curl -s "localhost:8090/admin/calls?last=50" | grep -o '"id"' | wc -l
 As duas primeiras chamadas respondem `200` e as duas segundas, `429`. As recusadas não chegam ao provider: a contagem dá 2. Na recusa por orçamento, o corpo da resposta traz `"type":"budget_exceeded"`.
 
 O gasto da chave de orçamento fica guardado até o próximo `docker compose down`. Se o roteiro rodar de novo antes disso, a primeira chamada também é recusada. A chave de limite volta a aceitar uma chamada depois de um minuto.
+
+## Fluxos de cada funcionalidade
+
+A forma de entrega de cada funcionalidade foi decidida a partir de três perguntas: alguém está esperando agora, cabe no tempo que essa pessoa aceita esperar, e o resultado serve aos poucos. A decisão completa está no [registro 0007](docs/adr/0007-modo-de-execucao.md).
+
+| Funcionalidade | Modo | Por quê |
+|---|---|---|
+| F1, classificação | síncrono | O cliente espera, e o modelo responde em cerca de 1 s. |
+| F2, sugestão | streaming | O atendente espera, o texto inteiro leva 16 s, e ele pode começar a ler pelo primeiro trecho. |
+| F3, relatório | assíncrono | Ninguém está olhando, e o mês leva cerca de 5 min, bem mais que os 30 s da borda. |
+| F4, extração | síncrono | A automação espera, o modelo responde em cerca de 1 s, e um resultado pela metade não serve. |
+
+Os tempos abaixo foram medidos pela borda, com o provider simulado no modo normal.
+
+### F1 e F4: síncronas
+
+```bash
+curl -s -w "\n  status=%{http_code} total=%{time_total}s\n" -X POST localhost:8000/tickets/classification -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}'
+curl -s -w "\n  status=%{http_code} total=%{time_total}s\n" -X POST localhost:8000/tickets/extraction -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}'
+```
+
+Resposta medida: `{"ticket_id":"TK-00002","category":"product_defect","priority":"medium"}` em 1,23 s e `{"ticket_id":"TK-00002","order_number":"#605065","product":null}` em 1,10 s. Quando nenhum modelo aceitável responde, as duas devolvem `503` com o motivo em `detail`, em no máximo 12 s.
+
+### F2: streaming
+
+A resposta usa SSE (server-sent events), um formato em que o servidor manda vários eventos pela mesma conexão. O `-N` faz o `curl` mostrar cada evento assim que ele chega:
+
+```bash
+curl -sN -X POST localhost:8000/tickets/reply-suggestion -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}'
+```
+
+Cada `data:` é um trecho do texto, e uma linha em branco separa os eventos. Início e fim da saída medida:
+
+```
+data: {"chunk": "Olá!"}
+
+data: {"chunk": " Lam"}
+
+...
+
+event: end
+data: {"ticket_id": "TK-00002"}
+```
+
+Medido: o primeiro trecho chegou em 0,83 s, e o texto completo, em 18,24 s, em 613 trechos. Se o provider cortar o texto no meio, o stream termina com um evento de erro, porque o status `200` já foi enviado:
+
+```bash
+curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"anthropic","mode":"midstream_error"}'
+curl -sN -X POST localhost:8000/tickets/reply-suggestion -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}' | tail -2
+curl -s -X POST localhost:8090/admin/reset
+```
+
+As duas últimas linhas medidas foram `event: error` e `data: {"ticket_id": "TK-00002", "message": "A geração foi interrompida"}`, depois de 153 trechos. Se a falha acontecer antes do primeiro trecho e nenhum destino responder, a resposta é `503` com o motivo.
+
+### F3: assíncrona
+
+O pedido é aceito na hora. A resposta traz no cabeçalho `Location` o endereço de status, e em `Retry-After`, quantos segundos esperar antes de consultar:
+
+```bash
+curl -si -X POST localhost:8000/reports/topics -H 'content-type: application/json' -d '{"start":"2026-08-01","end":"2026-08-31"}'
+```
+
+```
+HTTP/1.1 202 Accepted
+location: /reports/topics/status/<id>
+retry-after: 5
+
+{"id":"<id>","state":"pending"}
+```
+
+O status responde `200` com o andamento enquanto o relatório não fica pronto, e `303` quando ele fica:
+
+```bash
+curl -si localhost:8000/reports/topics/status/<id>
+```
+
+Trechos de duas consultas medidas, uma durante o processamento e outra depois:
+
+```
+HTTP/1.1 200 OK
+{"state":"running","progress":"0/274"}
+
+HTTP/1.1 303 See Other
+location: /reports/topics/<id>
+```
+
+O relatório fica no endereço indicado:
+
+```bash
+curl -s localhost:8000/reports/topics/<id>
+```
+
+Essas duas consultas foram de um pedido de 01/08 a 02/08 (274 tickets), que já estava pronto na consulta feita 23 s depois do pedido. Medido para agosto inteiro: o pedido foi aceito em 0,01 s, e o status deu `303` aos 334,5 s. O relatório veio com `total_tickets` igual a 5000, e o `/admin/calls` registrou 34 chamadas `topics`. Se o relatório não puder ser concluído, o status responde `200` com `{"state":"failed","reason":"..."}`. Com os dois providers em `error_500`, isso aconteceu aos 6,1 s, com o motivo "Os modelos não responderam ao processar o lote 1 de 34". As tarefas ficam na memória da aplicação e se perdem se ela reiniciar.
