@@ -181,7 +181,7 @@ git worktree remove ../v1
 Para medir a versão atual, basta apontar para a pasta do projeto:
 
 ```bash
-uv run --no-project --python 3.12 python metrics/coupling.py app/helpdesk v2-decoupled
+uv run --no-project --python 3.12 python metrics/coupling.py app/helpdesk main
 ```
 
 O que cada número significa está na seção Métrica.
@@ -389,11 +389,11 @@ Medido: o primeiro trecho chegou em 0,83 s, e o texto completo, em 18,24 s, em 6
 
 ```bash
 curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"anthropic","mode":"midstream_error"}'
-curl -sN -X POST localhost:8000/tickets/reply-suggestion -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}' | tail -2
+curl -sN -X POST localhost:8000/tickets/reply-suggestion -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"Tenho aqui a nota fiscal 530720. O produto veio quebrado na caixa, pedido #605065."}' | tail -3
 curl -s -X POST localhost:8090/admin/reset
 ```
 
-As duas últimas linhas medidas foram `event: error` e `data: {"ticket_id": "TK-00002", "message": "A geração foi interrompida"}`, depois de 153 trechos. Se a falha acontecer antes do primeiro trecho e nenhum destino responder, a resposta é `503` com o motivo.
+A saída medida terminou com `event: error` e `data: {"ticket_id": "TK-00002", "message": "A geração foi interrompida"}`, depois de 153 trechos. Se a falha acontecer antes do primeiro trecho e nenhum destino responder, a resposta é `503` com o motivo.
 
 ### F3: assíncrona
 
