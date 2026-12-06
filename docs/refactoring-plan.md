@@ -23,7 +23,7 @@ As funcionalidades passam a pedir texto por um contrato, sem saber qual provider
   - o endereço do gateway e a chave, para a implementação que fala com o gateway;
   - o caminho do arquivo de tickets, para `tickets.py`;
   - o tamanho do lote, para `report.py`.
-  - Os nomes dos modelos físicos saem da aplicação e vão para a configuração do gateway.
+- Os nomes dos modelos físicos saem da aplicação e vão para a configuração do gateway.
 
 ## Componentes-alvo e estratégia
 
@@ -108,17 +108,17 @@ O contrato nasceu em cima da Main Sequence (A = 1, I = 0, D = 0). A classificaç
 
 ### Revisão 1, depois do piloto
 
-1. **Migrar uma funcionalidade por vez não tira o `llm` da zona de dor.** O Ca do `llm` continuou 4: a F1 deixou de importá-lo, mas o `main` passou a importar. O plano esperava ver o Ca cair já no piloto, e isso não acontece. O `llm` só sai da zona de dor quando as quatro funcionalidades usam o contrato e a implementação passa a ser importada só pelo `main`. Com isso, as funções `call_openai` e `call_anthropic` deixam de ter quem as use. Mudança no plano: as outras três funcionalidades migram juntas, no mesmo passo em que a implementação passa a falar com o gateway, e `llm.py` fica só com essa implementação.
-2. **A implementação pode cair na zona de dor ao perder o `config`.** Hoje o `llm` importa `config` (Ce 1). Quando `config` deixar de existir e a implementação for importada só pelo `main`, ela ficará com Ca 1 e Ce 0, ou seja, I 0, A 0 e D 1, dentro da zona de dor. O enunciado não permite declarar como "estável por natureza" o componente que chama o gateway. A causa é real, e não só da conta: o único que conhece a implementação é o `main`, e ela não declara em lugar nenhum que cumpre o contrato. Há duas saídas, e a escolha fica para a etapa do gateway, com a medição na mão:
+1. Migrar uma funcionalidade por vez não tira o `llm` da zona de dor. O Ca do `llm` continuou 4: a F1 deixou de importá-lo, mas o `main` passou a importar. O plano esperava ver o Ca cair já no piloto, e isso não aconteceu. O `llm` só sai da zona de dor quando as quatro funcionalidades usam o contrato e a implementação passa a ser importada só pelo `main`. Com isso, as funções `call_openai` e `call_anthropic` deixam de ter quem as use. Mudança no plano: as outras três funcionalidades migram juntas, no mesmo passo em que a implementação passa a falar com o gateway, e `llm.py` fica só com essa implementação.
+2. A implementação pode cair na zona de dor ao perder o `config`. Hoje o `llm` importa `config` (Ce 1). Quando `config` deixar de existir e a implementação for importada só pelo `main`, ela ficará com Ca 1 e Ce 0, ou seja, I 0, A 0 e D 1, dentro da zona de dor. O componente que chama o gateway não pode ser declarado "estável por natureza". E o número aponta um problema de desenho: o único que conhece a implementação é o `main`, e ela não declara em lugar nenhum que cumpre o contrato. Há duas saídas, e a escolha fica para a etapa do gateway, com a medição na mão:
    - a implementação declara o contrato que cumpre (`class ...(TextGenerator)`), o que deixa explícita a direção da dependência (implementação para contrato);
    - a implementação recebe do `main` o endereço do gateway e a chave, em vez de lê-los sozinha.
-   Em qualquer dos casos, o motivo precisa estar no código e no ADR da métrica, e não apenas no número.
-3. **`tickets` não mudou** (Ca 1, Ce 1, I 0,50). O risco previsto na tabela de alvos continua: ao perder o import de `config`, ele também pode cair na zona de dor. Vai ser medido no mesmo passo.
+   Em qualquer dos casos, o motivo tem que aparecer no código e no ADR da métrica, além do número.
+3. `tickets` não mudou (Ca 1, Ce 1, I 0,50). O risco previsto na tabela de alvos continua: ao perder o import de `config`, ele também pode cair na zona de dor. Vai ser medido no mesmo passo.
 
 ### Revisão 2, antes da migração
 
-1. **A segunda saída da Revisão 1 não resolvia o problema.** Se o `main` passasse o endereço e a chave para a implementação, ela continuaria sem importar nenhum componente da aplicação (Ce 0), com I 0 e D 1, ainda na zona de dor. Só a primeira saída muda a direção da dependência. Foi a escolhida: `GatewayTextGenerator` herda explicitamente de `TextGenerator`, o que também deixa o verificador de tipos conferir a implementação na definição da classe.
-2. **`tickets` ganha um contrato de leitura.** Sem `config`, `tickets` ficaria com Ca 1 e Ce 0, na zona de dor, e `report` continuaria importando direto quem lê o arquivo. Decisão: um segundo contrato em `ports.py`, `TicketSource`, implementado por `tickets.py` e entregue pelo `main` ao `report`, do mesmo jeito que o gerador de texto.
+1. A segunda saída da Revisão 1 não resolvia o problema. Se o `main` passasse o endereço e a chave para a implementação, ela continuaria sem importar nenhum componente da aplicação (Ce 0), com I 0 e D 1, ainda na zona de dor. Só a primeira saída muda a direção da dependência. Foi a escolhida: `GatewayTextGenerator` herda explicitamente de `TextGenerator`, o que também deixa o verificador de tipos conferir a implementação na definição da classe.
+2. `tickets` ganha um contrato de leitura. Sem `config`, `tickets` ficaria com Ca 1 e Ce 0, na zona de dor, e `report` continuaria importando direto quem lê o arquivo. Decisão: um segundo contrato em `ports.py`, `TicketSource`, implementado por `tickets.py` e entregue pelo `main` ao `report`, do mesmo jeito que o gerador de texto.
 
 ## Migração: as outras três funcionalidades e o gateway
 
@@ -167,6 +167,6 @@ O agente listou as decisões que tomou sozinho (nomes, ordem dos parâmetros de 
 | main | 0 / 5 / 1,00 / 0,00 / 0,00 | 0 / 7 / 1,00 / 0,00 / 0,00 |
 | schemas | 5 / 0 / 0,00 / 0,00 / 1,00 | 5 / 0 / 0,00 / 0,00 / 1,00 |
 
-Só `schemas` continua na zona de dor, como o plano previa. O código que chama o gateway ficou num único componente, importado só pelo `main`. `gateway_client` e `tickets` ficaram com I = 0,50, no limite: estão fora da zona de dor porque I não é menor que 0,5. Hoje cada um tem uma dependência de entrada (o `main`) e uma de saída (o contrato que cumpre); se alguém passar a importá-los fora do `main`, eles caem na zona de dor, e a métrica mostra isso na próxima medição.
+Só `schemas` continua na zona de dor, como o plano previa. O código que chama o gateway ficou num único componente, importado só pelo `main`. `gateway_client` e `tickets` ficaram com I = 0,50, no limite: estão fora da zona de dor porque I não é menor que 0,5. Hoje cada um tem uma dependência de entrada (o `main`) e uma de saída (o contrato que cumpre). Se alguém passar a importá-los fora do `main`, eles caem na zona de dor, e a métrica mostra isso na próxima medição.
 
 A migração foi aceita sem nova rodada com o agente.
