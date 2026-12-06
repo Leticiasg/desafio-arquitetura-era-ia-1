@@ -34,7 +34,7 @@ A opção 1 foi descartada por dois motivos: daria à aplicação poder de admin
 ## Consequências
 
 - A aplicação recebe só `GATEWAY_URL` e `GATEWAY_API_KEY`. As chaves dos providers e a `master_key` ficam só no serviço `gateway`.
-- A subida fica mais lenta: medimos cerca de 40 s até o gateway ficar saudável, por causa da preparação do banco pelo LiteLLM.
+- A subida fica mais lenta: nas medições feitas, de 26 s a 40 s até o gateway ficar saudável, por causa da preparação do banco pelo LiteLLM.
 - Não há volume nomeado para o banco: depois de um `docker compose down`, a próxima subida começa com um banco vazio e recria as chaves a partir do `.env`. O gasto acumulado por chave se perde nesse momento, o que serve para um ambiente local e precisaria mudar em produção.
 - O log do gateway mostra uma linha `Key not found in database` na primeira subida. É a consulta que o `start.py` faz antes de criar a chave, e não é um erro.
 - Os valores das chaves no `.env.example` só servem para o ambiente local.

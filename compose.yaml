@@ -35,11 +35,15 @@ services:
   gateway:
     image: ghcr.io/berriai/litellm:v1.102.1
     entrypoint: ["/app/.venv/bin/python", "/gateway/start.py"]
+    ports:
+      - "127.0.0.1:4000:4000"  # só para o roteiro de governança, a partir desta máquina (ADR 0006)
     environment:
       FAKE_OPENAI_KEY: ${FAKE_OPENAI_KEY}
       FAKE_ANTHROPIC_KEY: ${FAKE_ANTHROPIC_KEY}
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY}
       GATEWAY_APP_KEY: ${GATEWAY_APP_KEY}
+      GATEWAY_BUDGET_KEY: ${GATEWAY_BUDGET_KEY}
+      GATEWAY_RPM_KEY: ${GATEWAY_RPM_KEY}
       DATABASE_URL: postgresql://litellm:${GATEWAY_DB_PASSWORD}@gateway-db:5432/litellm
     volumes:
       - ./gateway:/gateway:ro

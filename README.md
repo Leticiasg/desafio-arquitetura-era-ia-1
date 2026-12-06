@@ -19,13 +19,15 @@ Chamo essa versão recebida de v1. No git, ela está marcada com a tag `v1-coupl
 
 Na v2 (tag `v2-decoupled`), a aplicação deixou de falar direto com a OpenAI e a Anthropic. Ela chama só um gateway: um serviço que fica entre a aplicação e os providers, recebe todos os pedidos no mesmo formato e decide qual modelo atende cada um. A aplicação pede pelo nome de uma capacidade, como `ticket-classification`, sem saber qual provider nem qual modelo está por trás. As chaves dos providers e os nomes dos modelos ficam só na configuração do gateway, em [`gateway/config.yaml`](gateway/config.yaml). As respostas das quatro funcionalidades continuam iguais às da v1.
 
+O gateway também cuida das falhas. Cada chamada tem um tempo máximo, pode ser repetida uma vez em erros passageiros e, se o provider continuar falhando, vai para o modelo grande equivalente do outro provider. Quando um provider cai, as quatro funcionalidades continuam respondendo, agora pelo outro. Se os dois modelos grandes estiverem fora, classificação, sugestão e relatório respondem com o modelo pequeno, e a extração falha, porque o modelo pequeno erra o número do pedido (ver Capacidades e fallback).
+
 ### Como o ambiente funciona
 
 O ambiente roda em Docker. O arquivo `compose.yaml` sobe cinco serviços, cada um no seu container:
 
 - `edge`, que chamo de borda: um servidor nginx em `localhost:8000`, que faz o papel do proxy da empresa. Toda requisição passa por ele antes de chegar à aplicação. Se a aplicação fica 30 s sem mandar nenhum byte de resposta, o nginx fecha a conexão e devolve o erro `504` a quem fez o pedido. A aplicação não é avisada e continua o que estava fazendo.
 - `app`: a aplicação. Ela escuta na porta 8080, mas só os outros serviços chegam a ela; de fora, o acesso é pela borda.
-- `gateway`: o [LiteLLM Proxy](https://docs.litellm.ai/docs/simple_proxy), versão 1.102.1, um gateway de código aberto que recebe os pedidos no formato da API da OpenAI e os repassa ao provider configurado para cada capacidade. É o único serviço que tem as chaves dos providers. A aplicação se identifica nele com uma chave do próprio gateway (chave virtual), que o gateway cria sozinho ao subir. Só os outros serviços chegam a ele.
+- `gateway`: o [LiteLLM Proxy](https://docs.litellm.ai/docs/simple_proxy), versão 1.102.1, um gateway de código aberto que recebe os pedidos no formato da API da OpenAI e os repassa ao provider configurado para cada capacidade. É o único serviço que tem as chaves dos providers. A aplicação se identifica nele com uma chave do próprio gateway (chave virtual), que o gateway cria sozinho ao subir. A aplicação o chama pela rede interna do compose; a porta 4000 também fica aberta em `localhost:4000`, só nesta máquina, para o roteiro de governança.
 - `gateway-db`: um banco Postgres usado só pelo gateway, onde ele guarda as chaves virtuais. O motivo de ter esse serviço a mais está no registro de decisão [0003](docs/adr/0003-banco-do-gateway.md). Os registros de decisão (ADRs, na sigla em inglês) ficam em `docs/adr/`, um arquivo por decisão, com o contexto, as opções avaliadas e o porquê da escolha.
 - `provider-fake`: um provider simulado, em `localhost:8090`, que imita os serviços da OpenAI e da Anthropic.
   - Para a mesma entrada, devolve sempre o mesmo texto. Demora como um modelo real e cobra por token, a unidade de texto usada na cobrança (no simulador, cada 4 caracteres valem 1 token). Os tokens de entrada são o texto enviado ao modelo, e os de saída, o texto que ele gera.
@@ -125,7 +127,7 @@ Para subir o ambiente:
 cp .env.example .env && docker compose up -d --build --wait
 ```
 
-O comando só termina quando todos os serviços estão prontos. O gateway leva cerca de 40 s para isso, porque prepara o banco e cria a chave da aplicação antes de se declarar pronto. Os valores do `.env.example` servem só para este ambiente local. O banco do gateway não fica guardado entre subidas: depois de um `docker compose down`, a próxima subida começa com o banco vazio e recria a chave.
+O comando só termina quando todos os serviços estão prontos. Nas medições feitas, a subida levou de 26 s a 40 s, quase tudo esperando o gateway, que prepara o banco e cria as chaves virtuais antes de se declarar pronto. Os valores do `.env.example` servem só para este ambiente local. O banco do gateway não fica guardado entre subidas: depois de um `docker compose down`, a próxima subida começa com o banco vazio e recria as chaves.
 
 Os testes de caracterização gravam o que a aplicação responde hoje e conferem se ela continua respondendo igual. Com eles, dá para reorganizar o código com a garantia de que, para quem usa, nada mudou. Eles rodam com um comando, em Python 3.12, usando o [uv](https://docs.astral.sh/uv/) (um gerenciador de pacotes Python, que precisa estar instalado; ele baixa o Python 3.12, o `pytest` e o `httpx` para um ambiente separado, sem mexer no Python do sistema), contra a aplicação já rodando:
 
@@ -222,3 +224,111 @@ Resultado em [`metrics/results/v2-decoupled.csv`](metrics/results/v2-decoupled.c
 - `tickets` segue o mesmo desenho: cumpre o contrato `TicketSource`, e o `main` o entrega ao relatório.
 - `gateway_client` e `tickets` estão no limite (I = 0,50). Se outro arquivo além do `main` passar a importá-los, eles entram na zona de dor.
 - `schemas` não mudou. Ele guarda só os formatos de entrada e de saída das rotas, que só mudam se o próprio helpdesk mudar, e ficou fora da refatoração.
+
+## Capacidades e fallback
+
+A aplicação pede texto ao gateway pelo nome de uma capacidade, uma por funcionalidade. Em [`gateway/config.yaml`](gateway/config.yaml), cada capacidade tem até três destinos, tentados nesta ordem: o modelo primário; o fallback técnico, que é o modelo grande equivalente no outro provider; e o modelo fraco, o `mini`, só onde ele foi aceito. As decisões estão nos registros [0002](docs/adr/0002-capacidades-logicas.md) e [0004](docs/adr/0004-resiliencia-e-fallback.md).
+
+| Capacidade | Funcionalidade | Primário | Fallback técnico | Modelo fraco | Timeout por chamada | Chamadas no máximo, por destino |
+|---|---|---|---|---|---|---|
+| `ticket-classification` | F1 | `gpt-fake-large` | `claude-fake-large` | `gpt-fake-mini` | 5 s | 2 / 2 / 2 |
+| `reply-suggestion` | F2 | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` | 25 s | 2 / 2 / 2 |
+| `topics-report` | F3 (por lote) | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` | 20 s | 2 / 2 / 2 |
+| `order-extraction` | F4 | `gpt-fake-large` | `claude-fake-large` | não usa: falha | 5 s | 2 / 2 / – |
+
+As 2 chamadas por destino valem para erro `500`, `503` e `429`. Entre a primeira e a segunda, o gateway espera cerca de meio segundo, ou o tempo pedido pelo provider no cabeçalho `Retry-After`. Quando a chamada passa do timeout, o gateway não repete: vai direto para o próximo destino. A aplicação não repete nada por conta própria.
+
+### Sem nenhum modelo grande disponível
+
+| Funcionalidade | O que acontece | Status |
+|---|---|---|
+| F1, classificação | Responde com o `gpt-fake-mini`. Nas 300 comparações feitas, a classificação foi igual à do modelo grande. | `200` |
+| F2, sugestão | Responde com o `claude-fake-mini`: as mesmas frases, num texto mais curto (cerca de 1.000 caracteres, contra 2.400). | `200` |
+| F3, relatório | Responde com o `claude-fake-mini`. Nos 34 lotes de agosto, o resultado foi igual ao do modelo grande. | `200` |
+| F4, extração | Falha. O `mini` troca o número do pedido pelo da nota fiscal em 45 de 184 tickets, e o resultado vai para uma automação sem conferência humana. Quem pediu recebe o texto `Internal Server Error`. | `500` |
+
+### Como provocar cada caso
+
+Os comandos abaixo derrubam modelos no provider simulado, chamam a funcionalidade pela borda e mostram as chamadas que chegaram ao provider. Antes de cada caso, zere o provider:
+
+```bash
+curl -s -X POST localhost:8090/admin/reset
+```
+
+Provider primário da F1 em erro, com sucesso no outro provider:
+
+```bash
+curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"openai","mode":"error_500"}'
+curl -s -w "  status=%{http_code} total=%{time_total}s\n" -X POST localhost:8000/tickets/classification -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"O produto veio quebrado, pedido #605065."}'
+curl -s "localhost:8090/admin/calls?last=10"
+```
+
+Resultado medido: `status=200 total=3.56s`. O `/admin/calls` (que lista da chamada mais recente para a mais antiga) mostra `claude-fake-large` com `200`, depois de duas chamadas ao `gpt-fake-large` com `500`.
+
+Os dois modelos grandes em erro:
+
+```bash
+curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"openai","model":"gpt-fake-large","mode":"error_500"}'
+curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"anthropic","model":"claude-fake-large","mode":"error_500"}'
+curl -s -w "  status=%{http_code}\n" -X POST localhost:8000/tickets/classification -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"O produto veio quebrado, pedido #605065."}'
+curl -s -w "  status=%{http_code}\n" -X POST localhost:8000/tickets/extraction -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"O produto veio quebrado, pedido #605065."}'
+curl -s "localhost:8090/admin/calls?last=20"
+```
+
+Resultado medido: a F1 respondeu `200` depois de 2 chamadas a cada modelo grande e 1 ao `gpt-fake-mini`. A F4 respondeu `500` depois de 2 chamadas a cada modelo grande, sem chamar nenhum `mini`. Nas mesmas condições, a F2 e a F3 responderam `200` com o `claude-fake-mini`.
+
+Provider primário da F1 travado:
+
+```bash
+curl -s -X POST localhost:8090/admin/failures -H 'content-type: application/json' -d '{"provider":"openai","mode":"timeout"}'
+curl -s -w "  status=%{http_code} total=%{time_total}s\n" -X POST localhost:8000/tickets/classification -H 'content-type: application/json' -d '{"ticket_id":"TK-00002","text":"O produto veio quebrado, pedido #605065."}'
+```
+
+Resultado medido: `status=200 total=6.25s`, com uma chamada ao `gpt-fake-large`, abandonada aos 5 s, e uma ao `claude-fake-large`.
+
+## Troca de modelo
+
+Para trocar o modelo de uma funcionalidade, mude a linha `model:` do destino em [`gateway/config.yaml`](gateway/config.yaml) e reinicie só o gateway. A aplicação não é reconstruída nem reiniciada. Exemplo, trocando o primário da classificação pelo modelo pequeno:
+
+```yaml
+  - model_name: ticket-classification
+    litellm_params:
+      model: openai/gpt-fake-mini    # antes: openai/gpt-fake-large
+```
+
+```bash
+docker compose restart gateway
+```
+
+O gateway volta em cerca de 10 s, e as chaves virtuais continuam as mesmas. Medido assim: a chamada seguinte da F1 pela borda apareceu no `/admin/calls` como `gpt-fake-mini`, e o container da aplicação manteve o mesmo identificador e a mesma hora de início (`docker inspect -f '{{.State.StartedAt}}' projeto-app-1`, antes e depois). O modelo físico deve ser escrito com o prefixo do provider (`openai/` ou `anthropic/`); trocar de provider exige mudar também `api_base`, `api_key` e o preço, como nos outros destinos do arquivo.
+
+## Roteiro de governança
+
+O gateway tem duas chaves só para esta demonstração, criadas na subida ([registro 0005](docs/adr/0005-governanca-de-chaves.md)): uma com orçamento de US$ 0,0001, que se esgota na primeira chamada, e outra com limite de 1 requisição por minuto. Os comandos chamam o gateway direto, em `localhost:4000`, com os valores das chaves no `.env`:
+
+```bash
+. ./.env
+curl -s -X POST localhost:8090/admin/reset
+```
+
+Recusa por orçamento: a primeira chamada responde e gasta mais que o orçamento; a segunda é recusada.
+
+```bash
+for i in 1 2; do curl -s -o /dev/null -w "orçamento, chamada $i: status=%{http_code}\n" localhost:4000/v1/chat/completions -H "Authorization: Bearer $GATEWAY_BUDGET_KEY" -H 'content-type: application/json' -d '{"model":"ticket-classification","messages":[{"role":"user","content":"TASK: classify\nMeu pedido não chegou"}]}'; sleep 2; done
+```
+
+Recusa por limite de requisições: a segunda chamada no mesmo minuto é recusada.
+
+```bash
+for i in 1 2; do curl -s -o /dev/null -w "limite, chamada $i: status=%{http_code}\n" localhost:4000/v1/chat/completions -H "Authorization: Bearer $GATEWAY_RPM_KEY" -H 'content-type: application/json' -d '{"model":"ticket-classification","messages":[{"role":"user","content":"TASK: classify\nMeu pedido não chegou"}]}'; done
+```
+
+Por fim, a contagem de chamadas que chegaram ao provider:
+
+```bash
+curl -s "localhost:8090/admin/calls?last=50" | grep -o '"id"' | wc -l
+```
+
+As duas primeiras chamadas respondem `200` e as duas segundas, `429`. As recusadas não chegam ao provider: a contagem dá 2. Na recusa por orçamento, o corpo da resposta traz `"type":"budget_exceeded"`.
+
+O gasto da chave de orçamento fica guardado até o próximo `docker compose down`. Se o roteiro rodar de novo antes disso, a primeira chamada também é recusada. A chave de limite volta a aceitar uma chamada depois de um minuto.

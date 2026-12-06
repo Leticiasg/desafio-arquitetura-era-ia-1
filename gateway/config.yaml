@@ -1,40 +1,139 @@
-# Configuração do gateway (LiteLLM Proxy).
-# Cada model_name é uma capacidade lógica: o nome que a aplicação pede.
-# O modelo físico por trás de cada uma muda só aqui, com reinício só do serviço gateway.
+# Configuração do gateway (LiteLLM Proxy v1.102.1).
+#
+# A aplicação só conhece os quatro nomes de capacidade (ticket-classification, reply-suggestion,
+# order-extraction, topics-report). Cada capacidade tem até três destinos, cada um um model_name:
+#   <capacidade>           primário
+#   <capacidade>-alt       fallback técnico: o large equivalente no outro provider
+#   <capacidade>-weak      modelo fraco (mini), só nas features em que o ADR 0004 aceita resposta pior
+# Para trocar o modelo físico de um destino, mude o "model:" dele e reinicie só o gateway:
+#   docker compose restart gateway
+#
+# timeout: segundos por chamada ao provider, por capacidade (ADR 0004).
+# Preços em US$ por token, do README do provider simulado; sem eles o custo é zero e nenhum orçamento estoura.
 
 model_list:
+
+  # ticket-classification
   - model_name: ticket-classification
     litellm_params:
       model: openai/gpt-fake-large
       api_base: http://provider-fake:8090/openai/v1
       api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 5
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: ticket-classification-alt
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 5
+      max_tokens: 2000
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+  - model_name: ticket-classification-weak
+    litellm_params:
+      model: openai/gpt-fake-mini
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 5
+      input_cost_per_token: 0.00000015
+      output_cost_per_token: 0.0000006
 
+  # reply-suggestion
   - model_name: reply-suggestion
     litellm_params:
       model: anthropic/claude-fake-large
       api_base: http://provider-fake:8090/anthropic
       api_key: os.environ/FAKE_ANTHROPIC_KEY
-      max_tokens: 2000  # a API Messages exige; é o mesmo valor que a aplicação usava
+      timeout: 25
+      max_tokens: 2000
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+  - model_name: reply-suggestion-alt
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 25
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: reply-suggestion-weak
+    litellm_params:
+      model: anthropic/claude-fake-mini
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 25
+      max_tokens: 2000
+      input_cost_per_token: 0.0000008
+      output_cost_per_token: 0.000004
 
+  # order-extraction
   - model_name: order-extraction
     litellm_params:
       model: openai/gpt-fake-large
       api_base: http://provider-fake:8090/openai/v1
       api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 5
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: order-extraction-alt
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 5
+      max_tokens: 2000
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
 
+  # topics-report
   - model_name: topics-report
     litellm_params:
       model: anthropic/claude-fake-large
       api_base: http://provider-fake:8090/anthropic
       api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 20
       max_tokens: 2000
+      input_cost_per_token: 0.000003
+      output_cost_per_token: 0.000015
+  - model_name: topics-report-alt
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+      timeout: 20
+      input_cost_per_token: 0.0000025
+      output_cost_per_token: 0.00001
+  - model_name: topics-report-weak
+    litellm_params:
+      model: anthropic/claude-fake-mini
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      timeout: 20
+      max_tokens: 2000
+      input_cost_per_token: 0.0000008
+      output_cost_per_token: 0.000004
 
-# Sem novas tentativas por enquanto: a política de retry e fallback entra depois, num lugar só.
 router_settings:
+  # Ordem de tentativa de cada capacidade, depois que o destino anterior esgota as tentativas.
+  fallbacks:
+    - ticket-classification: [ticket-classification-alt, ticket-classification-weak]
+    - reply-suggestion: [reply-suggestion-alt, reply-suggestion-weak]
+    - order-extraction: [order-extraction-alt]
+    - topics-report: [topics-report-alt, topics-report-weak]
+  # Novas tentativas no mesmo destino, por tipo de erro. Cada destino recebe no máximo 2 chamadas.
+  # Entre elas, o LiteLLM espera 0,5 s mais até 0,75 s aleatórios, ou o Retry-After do provider.
+  # Timeout não repete: um provider travado tende a continuar travado, e o tempo vai para o fallback.
   num_retries: 0
+  retry_policy:
+    InternalServerErrorRetries: 1
+    ServiceUnavailableErrorRetries: 1
+    RateLimitErrorRetries: 1
+    TimeoutErrorRetries: 0
 
 litellm_settings:
-  num_retries: 0
+  num_retries: 0  # sem retry escondido dentro de cada chamada; só o do router, acima
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
