@@ -17,12 +17,16 @@ Os modelos vêm de dois fornecedores, a OpenAI e a Anthropic, que neste texto ch
 
 Chamo essa versão recebida de v1. No git, ela está marcada com a tag `v1-coupled`.
 
+Na v2 (tag `v2-decoupled`), a aplicação deixou de falar direto com a OpenAI e a Anthropic. Ela chama só um gateway: um serviço que fica entre a aplicação e os providers, recebe todos os pedidos no mesmo formato e decide qual modelo atende cada um. A aplicação pede pelo nome de uma capacidade, como `ticket-classification`, sem saber qual provider nem qual modelo está por trás. As chaves dos providers e os nomes dos modelos ficam só na configuração do gateway, em [`gateway/config.yaml`](gateway/config.yaml). As respostas das quatro funcionalidades continuam iguais às da v1.
+
 ### Como o ambiente funciona
 
-O ambiente roda em Docker. O arquivo `compose.yaml` sobe três serviços, cada um no seu container:
+O ambiente roda em Docker. O arquivo `compose.yaml` sobe cinco serviços, cada um no seu container:
 
 - `edge`, que chamo de borda: um servidor nginx em `localhost:8000`, que faz o papel do proxy da empresa. Toda requisição passa por ele antes de chegar à aplicação. Se a aplicação fica 30 s sem mandar nenhum byte de resposta, o nginx fecha a conexão e devolve o erro `504` a quem fez o pedido. A aplicação não é avisada e continua o que estava fazendo.
 - `app`: a aplicação. Ela escuta na porta 8080, mas só os outros serviços chegam a ela; de fora, o acesso é pela borda.
+- `gateway`: o [LiteLLM Proxy](https://docs.litellm.ai/docs/simple_proxy), versão 1.102.1, um gateway de código aberto que recebe os pedidos no formato da API da OpenAI e os repassa ao provider configurado para cada capacidade. É o único serviço que tem as chaves dos providers. A aplicação se identifica nele com uma chave do próprio gateway (chave virtual), que o gateway cria sozinho ao subir. Só os outros serviços chegam a ele.
+- `gateway-db`: um banco Postgres usado só pelo gateway, onde ele guarda as chaves virtuais. O motivo de ter esse serviço a mais está no registro de decisão [0003](docs/adr/0003-banco-do-gateway.md). Os registros de decisão (ADRs, na sigla em inglês) ficam em `docs/adr/`, um arquivo por decisão, com o contexto, as opções avaliadas e o porquê da escolha.
 - `provider-fake`: um provider simulado, em `localhost:8090`, que imita os serviços da OpenAI e da Anthropic.
   - Para a mesma entrada, devolve sempre o mesmo texto. Demora como um modelo real e cobra por token, a unidade de texto usada na cobrança (no simulador, cada 4 caracteres valem 1 token). Os tokens de entrada são o texto enviado ao modelo, e os de saída, o texto que ele gera.
   - Cada fornecedor tem dois modelos: um grande (`gpt-fake-large`, `claude-fake-large`) e um pequeno (`gpt-fake-mini`, `claude-fake-mini`), mais rápido e mais barato, que erra em algumas tarefas.
@@ -40,9 +44,11 @@ O ambiente roda em Docker. O arquivo `compose.yaml` sobe três serviços, cada u
 | `500` | Erro interno. No provider, é a falha simulada. Na aplicação, é o que quem fez o pedido recebe quando um erro não foi tratado. |
 | `504` | Tempo esgotado. O nginx da borda devolve esse código quando a aplicação passa 30 s sem responder. |
 
-Hoje, quando um provider cai, as funcionalidades que usam esse provider param, e as outras seguem. Com a OpenAI em erro, F1 e F4 devolvem `500`, e F2 e F3 funcionam. Quando um provider trava, quem fez o pedido recebe `504` depois de 30 s, mas a aplicação continua esperando o provider por vários minutos e ainda repete a chamada.
+Na v1, quando um provider cai, as funcionalidades que usam esse provider param, e as outras seguem. Com a OpenAI em erro, F1 e F4 devolvem `500`, e F2 e F3 funcionam. Quando um provider trava, quem fez o pedido recebe `504` depois de 30 s, mas a aplicação continua esperando o provider por vários minutos e ainda repete a chamada.
 
 ## Diagnóstico da v1
+
+Os arquivos e as linhas citados nesta seção são os da v1. Na v2, `llm.py` e `config.py` não existem mais; para vê-los, use `git show v1-coupled:app/helpdesk/llm.py`.
 
 Medi tudo no ambiente original, fazendo as requisições pela borda (`localhost:8000`) e contando as chamadas no `/admin/calls`. Antes de cada medição, zerei o provider com `curl -s -X POST localhost:8090/admin/reset`. Os comandos usam `curl`, que faz requisições HTTP pela linha de comando.
 
@@ -58,7 +64,7 @@ O pedido do relatório de agosto teve como resposta `status=504 total=30.05s`. N
 
 O relatório precisa de 34 chamadas ao modelo, e cada uma leva cerca de 9 s. A aplicação não sabe que o pedido já terminou em erro e faz todas. Na rodada completa, as 34 chamadas deram certo (`200`), cada uma levou de 8,7 s a 9,9 s, e a última começou às 05:09:32, cerca de 5 minutos depois do `504`. Foram 222.114 tokens de entrada e 12.162 de saída, cerca de US$ 0,85 pelos preços do provider simulado, gastos num relatório que ninguém recebeu.
 
-A causa está em [`app/helpdesk/report.py`](app/helpdesk/report.py), linhas 15 a 23. Os 5.000 tickets do mês não cabem numa chamada só, então viram 34 lotes de 150 tickets, processados um depois do outro, enquanto o pedido espera. A rota é síncrona ([`app/helpdesk/main.py`](app/helpdesk/main.py), linhas 30 a 32): a resposta só sai depois do último lote, muito além dos 30 s da borda.
+A causa está em `app/helpdesk/report.py`, linhas 15 a 23. Os 5.000 tickets do mês não cabem numa chamada só, então viram 34 lotes de 150 tickets, processados um depois do outro, enquanto o pedido espera. A rota é síncrona (`app/helpdesk/main.py`, linhas 30 a 32): a resposta só sai depois do último lote, muito além dos 30 s da borda.
 
 ### 2. O atendente espera 16 s olhando para a tela, e o texto da sugestão aparece todo de uma vez
 
@@ -70,7 +76,7 @@ O resultado foi `status=200 primeiro_byte=16.16s total=16.16s`. A primeira parte
 
 Com o provider no modo `slow`, a mesma requisição terminou em `504` aos 30 s. A aplicação ainda esperou 161 s pela resposta do provider e pagou por ela.
 
-A causa está em [`app/helpdesk/llm.py`](app/helpdesk/llm.py), linhas 20 a 26. A função `call_anthropic` pede a resposta pronta, em vez de pedir que o texto venha aos poucos, à medida que o modelo escreve (o que se chama de streaming). A F2 usa essa função em [`app/helpdesk/suggestion.py`](app/helpdesk/suggestion.py), linha 6.
+A causa está em `app/helpdesk/llm.py`, linhas 20 a 26. A função `call_anthropic` pede a resposta pronta, em vez de pedir que o texto venha aos poucos, à medida que o modelo escreve (o que se chama de streaming). A F2 usa essa função em `app/helpdesk/suggestion.py`, linha 6.
 
 ### 3. Quando um provider cai ou trava, as funcionalidades que dependem dele param
 
@@ -92,8 +98,8 @@ Nos outros modos de falha:
 
 As causas estão em três lugares:
 
-- Em [`app/helpdesk/llm.py`](app/helpdesk/llm.py), linhas 8 e 9, as conexões com os dois providers são criadas sem limite de tempo e sem regra de novas tentativas, então valem os padrões das bibliotecas.
-- Em [`app/helpdesk/config.py`](app/helpdesk/config.py), linhas 10 a 13, e nas chamadas a `llm.call_openai` e `llm.call_anthropic`, cada funcionalidade fica amarrada a um único provider.
+- Em `app/helpdesk/llm.py`, linhas 8 e 9, as conexões com os dois providers são criadas sem limite de tempo e sem regra de novas tentativas, então valem os padrões das bibliotecas.
+- Em `app/helpdesk/config.py`, linhas 10 a 13, e nas chamadas a `llm.call_openai` e `llm.call_anthropic`, cada funcionalidade fica amarrada a um único provider.
 - Nenhuma funcionalidade trata o erro que a biblioteca devolve, e ele chega a quem fez o pedido como um `500` sem explicação.
 
 ### 4. Para trocar o modelo de uma funcionalidade, é preciso mudar o código e reconstruir a aplicação
@@ -109,7 +115,7 @@ Não há outro jeito de trocar o modelo: é preciso editar o código, gerar de n
 
 Os testes que conferem se as respostas continuam iguais às da v1 (ver Como rodar) também pegaram a troca: 3 testes falharam, todos da extração (`f4_tk00002`, `f4_tk00007` e `f4_tk00030`), e os outros 15 passaram.
 
-A causa está em [`app/helpdesk/config.py`](app/helpdesk/config.py). Nas linhas 10 a 13, o nome do modelo de cada funcionalidade está escrito no código, e nas linhas 3 e 4 a própria aplicação lê as chaves dos providers. Em [`app/helpdesk/llm.py`](app/helpdesk/llm.py), linhas 3 a 9, há uma biblioteca e uma conexão para cada fornecedor. Trocar o modelo exige publicar uma nova versão da aplicação. Trocar o provider de uma funcionalidade exige ainda mudar a função chamada (`call_openai` ou `call_anthropic`), porque cada fornecedor devolve o texto num campo diferente da resposta.
+A causa está em `app/helpdesk/config.py`. Nas linhas 10 a 13, o nome do modelo de cada funcionalidade está escrito no código, e nas linhas 3 e 4 a própria aplicação lê as chaves dos providers. Em `app/helpdesk/llm.py`, linhas 3 a 9, há uma biblioteca e uma conexão para cada fornecedor. Trocar o modelo exige publicar uma nova versão da aplicação. Trocar o provider de uma funcionalidade exige ainda mudar a função chamada (`call_openai` ou `call_anthropic`), porque cada fornecedor devolve o texto num campo diferente da resposta.
 
 ## Como rodar
 
@@ -118,6 +124,8 @@ Para subir o ambiente:
 ```bash
 cp .env.example .env && docker compose up -d --build --wait
 ```
+
+O comando só termina quando todos os serviços estão prontos. O gateway leva cerca de 40 s para isso, porque prepara o banco e cria a chave da aplicação antes de se declarar pronto. Os valores do `.env.example` servem só para este ambiente local. O banco do gateway não fica guardado entre subidas: depois de um `docker compose down`, a próxima subida começa com o banco vazio e recria a chave.
 
 Os testes de caracterização gravam o que a aplicação responde hoje e conferem se ela continua respondendo igual. Com eles, dá para reorganizar o código com a garantia de que, para quem usa, nada mudou. Eles rodam com um comando, em Python 3.12, usando o [uv](https://docs.astral.sh/uv/) (um gerenciador de pacotes Python, que precisa estar instalado; ele baixa o Python 3.12, o `pytest` e o `httpx` para um ambiente separado, sem mexer no Python do sistema), contra a aplicação já rodando:
 
@@ -143,6 +151,12 @@ O script `metrics/coupling.py` usa só a biblioteca padrão do Python. Ele lê a
 git worktree add ../v1 v1-coupled
 uv run --no-project --python 3.12 python metrics/coupling.py ../v1/app/helpdesk v1-coupled
 git worktree remove ../v1
+```
+
+Para medir a versão atual, basta apontar para a pasta do projeto:
+
+```bash
+uv run --no-project --python 3.12 python metrics/coupling.py app/helpdesk v2-decoupled
 ```
 
 O que cada número significa está na seção Métrica.
@@ -184,3 +198,27 @@ Nenhum arquivo da v1 tem contrato (A = 0 em todos), então todos os pontos ficam
 
 `main` fica no ponto ideal (I = 1, D = 0): monta a aplicação, importa as funcionalidades, e ninguém o importa.
 
+### v2-decoupled
+
+Resultado em [`metrics/results/v2-decoupled.csv`](metrics/results/v2-decoupled.csv) e no gráfico [`metrics/results/v2-decoupled.svg`](metrics/results/v2-decoupled.svg):
+
+| Componente | Ca | Ce | I | A | D | Zona de dor |
+|---|---|---|---|---|---|---|
+| classification | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| extraction | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| gateway_client | 1 | 1 | 0,50 | 0,00 | 0,50 | não (I não é menor que 0,5) |
+| main | 0 | 7 | 1,00 | 0,00 | 0,00 | não |
+| ports | 6 | 0 | 0,00 | 1,00 | 0,00 | não |
+| report | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| schemas | 5 | 0 | 0,00 | 0,00 | 1,00 | sim |
+| suggestion | 1 | 2 | 0,67 | 0,00 | 0,33 | não |
+| tickets | 1 | 1 | 0,50 | 0,00 | 0,50 | não (I não é menor que 0,5) |
+
+`config` e `llm` não existem mais, e só `schemas` continua na zona de dor. O que mudou:
+
+- `ports` guarda os dois contratos da aplicação: `TextGenerator`, que gera o texto de uma tarefa para uma capacidade, e `TicketSource`, que lê os tickets de um período. É importado por 6 arquivos, mas só tem contratos (A = 1), então fica em cima da Main Sequence (D = 0). Ser muito usado não é problema para um arquivo que não tem código que mude.
+- `gateway_client` é o único arquivo que chama o gateway. Ele importa `ports` porque declara que cumpre o contrato `TextGenerator`, e só o `main` o importa. As funcionalidades não sabem que ele existe: recebem do `main` algo que cumpre o contrato.
+- As quatro funcionalidades passaram a importar só `ports` e `schemas` (Ce 2). Antes, cada uma importava também `config` e `llm`.
+- `tickets` segue o mesmo desenho: cumpre o contrato `TicketSource`, e o `main` o entrega ao relatório.
+- `gateway_client` e `tickets` estão no limite (I = 0,50). Se outro arquivo além do `main` passar a importá-los, eles entram na zona de dor.
+- `schemas` não mudou. Ele guarda só os formatos de entrada e de saída das rotas, que só mudam se o próprio helpdesk mudar, e ficou fora da refatoração.

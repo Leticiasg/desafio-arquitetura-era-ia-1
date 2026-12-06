@@ -1,0 +1,41 @@
+# Configuração do gateway (LiteLLM Proxy).
+# Cada model_name é uma capacidade lógica: o nome que a aplicação pede.
+# O modelo físico por trás de cada uma muda só aqui, com reinício só do serviço gateway.
+
+model_list:
+  - model_name: ticket-classification
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+
+  - model_name: reply-suggestion
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      max_tokens: 2000  # a API Messages exige; é o mesmo valor que a aplicação usava
+
+  - model_name: order-extraction
+    litellm_params:
+      model: openai/gpt-fake-large
+      api_base: http://provider-fake:8090/openai/v1
+      api_key: os.environ/FAKE_OPENAI_KEY
+
+  - model_name: topics-report
+    litellm_params:
+      model: anthropic/claude-fake-large
+      api_base: http://provider-fake:8090/anthropic
+      api_key: os.environ/FAKE_ANTHROPIC_KEY
+      max_tokens: 2000
+
+# Sem novas tentativas por enquanto: a política de retry e fallback entra depois, num lugar só.
+router_settings:
+  num_retries: 0
+
+litellm_settings:
+  num_retries: 0
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL

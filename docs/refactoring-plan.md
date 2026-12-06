@@ -114,3 +114,59 @@ O contrato nasceu em cima da Main Sequence (A = 1, I = 0, D = 0). A classificaç
    - a implementação recebe do `main` o endereço do gateway e a chave, em vez de lê-los sozinha.
    Em qualquer dos casos, o motivo precisa estar no código e no ADR da métrica, e não apenas no número.
 3. **`tickets` não mudou** (Ca 1, Ce 1, I 0,50). O risco previsto na tabela de alvos continua: ao perder o import de `config`, ele também pode cair na zona de dor. Vai ser medido no mesmo passo.
+
+### Revisão 2, antes da migração
+
+1. **A segunda saída da Revisão 1 não resolvia o problema.** Se o `main` passasse o endereço e a chave para a implementação, ela continuaria sem importar nenhum componente da aplicação (Ce 0), com I 0 e D 1, ainda na zona de dor. Só a primeira saída muda a direção da dependência. Foi a escolhida: `GatewayTextGenerator` herda explicitamente de `TextGenerator`, o que também deixa o verificador de tipos conferir a implementação na definição da classe.
+2. **`tickets` ganha um contrato de leitura.** Sem `config`, `tickets` ficaria com Ca 1 e Ce 0, na zona de dor, e `report` continuaria importando direto quem lê o arquivo. Decisão: um segundo contrato em `ports.py`, `TicketSource`, implementado por `tickets.py` e entregue pelo `main` ao `report`, do mesmo jeito que o gerador de texto.
+
+## Migração: as outras três funcionalidades e o gateway
+
+### O que foi entregue ao agente
+
+O brief pediu, num passo só:
+
+1. Trocar `llm.py` por `gateway_client.py`, com a classe `GatewayTextGenerator(TextGenerator)`. Ela usa o SDK da OpenAI apontado para o gateway, lê `GATEWAY_URL` e `GATEWAY_API_KEY` e desliga as novas tentativas do SDK (`max_retries=0`), porque a política de novas tentativas vai ficar no gateway. O nome da capacidade vai no campo `model`.
+2. Que as quatro funcionalidades recebam o contrato e usem cada uma a sua capacidade: `ticket-classification`, `reply-suggestion`, `order-extraction` e `topics-report`.
+3. O contrato `TicketSource` em `ports.py`, implementado em `tickets.py` e recebido pelo `report`. O tamanho do lote (150) vira constante de `report.py`.
+4. Apagar `config.py`, sem nenhum nome de modelo físico nem de chave de provider em `app/`, nem em comentário. O `max_tokens` que a Anthropic exige passa para a configuração do gateway.
+5. Que só o `main` crie o gerador e a fonte de tickets.
+6. Tirar `anthropic` de `app/requirements.txt`.
+
+As regras foram as do piloto, mais a de não mexer em nada fora de `app/`. O `compose.yaml` e a pasta `gateway/` foram escritos antes, pela sessão principal.
+
+### O que o agente devolveu
+
+- `gateway_client.py` novo; `llm.py` e `config.py` apagados.
+- `suggestion.py`, `extraction.py` e `report.py` recebendo o contrato. `extraction` e `report` trocaram `llm.parse_json` por `json.loads`, que era o que a função fazia.
+- `tickets.py` com a classe `JsonlTicketSource(TicketSource)` e o caminho do arquivo.
+- `main.py` criando `GatewayTextGenerator` e `JsonlTicketSource` uma vez e passando-os às rotas.
+- `anthropic` fora de `app/requirements.txt`.
+
+O agente listou as decisões que tomou sozinho (nomes, ordem dos parâmetros de `report.topics`, cliente criado no construtor) e avisou que não rodou os testes, porque o brief proibia o Docker. Também avisou que a F2 e a F3 passam a ler o texto em `choices[0].message.content`, e que o resultado só seria igual se o gateway repassasse o texto da Anthropic sem mudança.
+
+### Como foi aceito
+
+1. Diff: só `app/` mudou, nos arquivos acima.
+2. Testes de caracterização com o compose reconstruído e a mesma pasta `tests/` da `v1-coupled`: `18 passed in 63.37s`. O texto da F2 veio igual, campo a campo, o que responde ao aviso do agente.
+3. Greps: `grep -rnE "gpt-fake|claude-fake|FAKE_OPENAI_KEY|FAKE_ANTHROPIC_KEY|sk-fake|sk-ant" app/` não encontra nada. Dentro do container da aplicação, as únicas variáveis do projeto são `GATEWAY_URL` e `GATEWAY_API_KEY`.
+4. No `/admin/calls`, as quatro rotas chamadas pela borda chegaram ao modelo certo: `classify` e `extract` no `gpt-fake-large`, `suggest` e `topics` no `claude-fake-large`. Com a OpenAI em `error_500`, a F1 gerou 1 chamada ao provider, contra 3 na v1: o SDK não repete mais por conta própria.
+5. Métrica, antes (v1) e depois da migração ([`metrics/results/v2-decoupled.csv`](../metrics/results/v2-decoupled.csv)):
+
+| Componente | v1: Ca / Ce / I / A / D | v2: Ca / Ce / I / A / D |
+|---|---|---|
+| config | 6 / 0 / 0,00 / 0,00 / 1,00 | (apagado) |
+| llm | 4 / 1 / 0,20 / 0,00 / 0,80 | (apagado) |
+| gateway_client | (não existia) | 1 / 1 / 0,50 / 0,00 / 0,50 |
+| ports | (não existia) | 6 / 0 / 0,00 / 1,00 / 0,00 |
+| classification | 1 / 3 / 0,75 / 0,00 / 0,25 | 1 / 2 / 0,67 / 0,00 / 0,33 |
+| suggestion | 1 / 3 / 0,75 / 0,00 / 0,25 | 1 / 2 / 0,67 / 0,00 / 0,33 |
+| extraction | 1 / 3 / 0,75 / 0,00 / 0,25 | 1 / 2 / 0,67 / 0,00 / 0,33 |
+| report | 1 / 4 / 0,80 / 0,00 / 0,20 | 1 / 2 / 0,67 / 0,00 / 0,33 |
+| tickets | 1 / 1 / 0,50 / 0,00 / 0,50 | 1 / 1 / 0,50 / 0,00 / 0,50 |
+| main | 0 / 5 / 1,00 / 0,00 / 0,00 | 0 / 7 / 1,00 / 0,00 / 0,00 |
+| schemas | 5 / 0 / 0,00 / 0,00 / 1,00 | 5 / 0 / 0,00 / 0,00 / 1,00 |
+
+Só `schemas` continua na zona de dor, como o plano previa. O código que chama o gateway ficou num único componente, importado só pelo `main`. `gateway_client` e `tickets` ficaram com I = 0,50, no limite: estão fora da zona de dor porque I não é menor que 0,5. Hoje cada um tem uma dependência de entrada (o `main`) e uma de saída (o contrato que cumpre); se alguém passar a importá-los fora do `main`, eles caem na zona de dor, e a métrica mostra isso na próxima medição.
+
+A migração foi aceita sem nova rodada com o agente.
