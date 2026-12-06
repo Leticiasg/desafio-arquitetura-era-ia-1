@@ -1,12 +1,12 @@
 # 0005. Uma chave virtual por consumidor, com orçamento e limite de requisições no gateway
 
-- Status: aceita
+- Status: aceita; nível revisto de corporativa para solução em 2026-12-06, quando a política de gasto passou para o [ADR 0009](0009-teto-de-gasto-por-consumidor.md)
 - Data: 2026-12-06
-- Nível: corporativa
+- Nível: solução
 
 ## Contexto
 
-Os modelos cobram por token, e a v1 mostrou o risco: o relatório do mês gastou cerca de US$ 0,85 num pedido que ninguém recebeu. Com as chaves dos providers na aplicação, não havia como saber quem gastou quanto, nem como parar um consumidor sem parar todos. Os requisitos pedem pelo menos uma chave com orçamento e uma com limite de requisições, com a recusa acontecendo antes de a chamada chegar ao provider.
+Os modelos cobram por token, e a v1 mostrou o risco: o relatório do mês gastou cerca de US$ 0,85 num pedido que ninguém recebeu. Com as chaves dos providers na aplicação, não havia como saber quem gastou quanto, nem como parar um consumidor sem parar todos. O [ADR 0009](0009-teto-de-gasto-por-consumidor.md) decidiu que cada consumidor tem um teto de gasto, com recusa ao passar dele. Os requisitos pedem pelo menos uma chave com orçamento e uma com limite de requisições, com a recusa acontecendo antes de a chamada chegar ao provider.
 
 ## Opções consideradas
 
@@ -32,7 +32,7 @@ A chave da aplicação fica sem limites porque um orçamento estourado nela para
 - O gateway recusa com `429` e não chama o provider: `budget_exceeded` quando o gasto da chave passou do orçamento, e um erro de limite de requisições quando a chave já fez as chamadas do minuto.
 - O orçamento é conferido antes da chamada, com o gasto das chamadas anteriores. A chamada que estoura o orçamento passa; as seguintes são recusadas.
 - Sem volume para o banco, o gasto de cada chave volta a zero a cada `docker compose down`.
-- A chave da aplicação sem limites é uma escolha deste ambiente. Em produção, ela teria um orçamento mensal (`max_budget` com `budget_duration`) definido junto com quem paga a conta.
+- A chave da aplicação sem limites é uma escolha deste ambiente. Pelo [ADR 0009](0009-teto-de-gasto-por-consumidor.md), ela recebe um teto mensal (`max_budget` com `budget_duration`) quando o responsável pelo helpdesk definir o valor.
 
 ## Evidência
 

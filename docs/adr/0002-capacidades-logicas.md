@@ -25,7 +25,16 @@ Opção 3. A aplicação conhece quatro capacidades, uma por funcionalidade, que
 | `topics-report` | F3, relatório de temas |
 | `order-extraction` | F4, extrair pedido e produto |
 
-Em `gateway/config.yaml`, cada capacidade tem até três destinos, cada um com um nome próprio: o primário (o nome da capacidade), o fallback técnico (`<capacidade>-alt`) e o modelo fraco (`<capacidade>-weak`), quando o [ADR 0004](0004-resiliencia-e-fallback.md) o aceita. Cada destino aponta para um modelo físico.
+Em `gateway/config.yaml`, cada capacidade tem até três destinos, cada um com um nome próprio: o primário (o nome da capacidade), o fallback técnico (`<capacidade>-alt`) e o modelo fraco (`<capacidade>-weak`), quando o [ADR 0004](0004-resiliencia-e-fallback.md) o aceita. Cada destino aponta para um modelo físico:
+
+| Capacidade | Primário | Fallback técnico (`-alt`) | Modelo fraco (`-weak`) |
+|---|---|---|---|
+| `ticket-classification` | `gpt-fake-large` | `claude-fake-large` | `gpt-fake-mini` |
+| `reply-suggestion` | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` |
+| `topics-report` | `claude-fake-large` | `gpt-fake-large` | `claude-fake-mini` |
+| `order-extraction` | `gpt-fake-large` | `claude-fake-large` | nenhum: a F4 falha sem modelo grande |
+
+O primário de cada capacidade é o provider que a funcionalidade já usava na v1. O fallback técnico é o modelo grande equivalente no outro provider.
 
 Uma capacidade por funcionalidade, mesmo quando duas usam o mesmo modelo (F1 e F4 usam `gpt-fake-large`), porque a escolha de modelo, o timeout e o modelo fraco são diferentes para cada uma: F4 não aceita o `mini`, F1 aceita.
 

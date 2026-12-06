@@ -449,7 +449,7 @@ Para trocar o modelo de uma funcionalidade, mude a linha `model:` do destino em 
 docker compose restart gateway
 ```
 
-O gateway volta em cerca de 10 s, e as chaves virtuais continuam as mesmas. Medido assim: a chamada seguinte da F1 pela borda apareceu no `/admin/calls` como `gpt-fake-mini`, e o container da aplicação manteve o mesmo identificador e a mesma hora de início (`docker inspect -f '{{.State.StartedAt}}' projeto-app-1`, antes e depois). O modelo físico deve ser escrito com o prefixo do provider (`openai/` ou `anthropic/`); trocar de provider exige mudar também `api_base`, `api_key` e o preço, como nos outros destinos do arquivo.
+O gateway volta em cerca de 10 s, e as chaves virtuais continuam as mesmas. Medido assim: a chamada seguinte da F1 pela borda apareceu no `/admin/calls` como `gpt-fake-mini`, e o container da aplicação manteve o mesmo identificador e a mesma hora de início (`docker inspect -f '{{.State.StartedAt}}' $(docker compose ps -q app)`, antes e depois). O modelo físico deve ser escrito com o prefixo do provider (`openai/` ou `anthropic/`); trocar de provider exige mudar também `api_base`, `api_key` e o preço, como nos outros destinos do arquivo.
 
 ## Roteiro de governança
 
@@ -492,9 +492,10 @@ Cada decisão está registrada num ADR (registro de decisão de arquitetura), em
 | [0002](docs/adr/0002-capacidades-logicas.md) | software | A aplicação pede texto por uma capacidade por funcionalidade; o gateway escolhe o modelo, e trocá-lo é só configuração. |
 | [0003](docs/adr/0003-banco-do-gateway.md) | solução | Um Postgres só para o gateway guardar as chaves virtuais, criadas na subida sem passo manual. |
 | [0004](docs/adr/0004-resiliencia-e-fallback.md) | solução | Timeout por capacidade, até 2 chamadas por destino, fallback para o grande do outro provider e modelo pequeno em F1, F2 e F3, mas não na F4. |
-| [0005](docs/adr/0005-governanca-de-chaves.md) | corporativa | Uma chave virtual por consumidor, com orçamento e limite de requisições, e os preços dos modelos no gateway para o gasto ser contado. |
+| [0005](docs/adr/0005-governanca-de-chaves.md) | solução | Uma chave virtual por consumidor, com orçamento e limite de requisições, e os preços dos modelos no gateway para o gasto ser contado. |
 | [0006](docs/adr/0006-porta-do-gateway.md) | software | A porta do gateway fica aberta só em `127.0.0.1`, para o roteiro de governança. |
 | [0007](docs/adr/0007-modo-de-execucao.md) | solução | F1 e F4 síncronas, F2 em streaming e F3 assíncrona dentro da aplicação, cada uma decidida pelas três perguntas. |
 | [0008](docs/adr/0008-leitura-da-metrica.md) | software | A leitura dos três gráficos de acoplamento e `schemas` declarado como estável por natureza. |
+| [0009](docs/adr/0009-teto-de-gasto-por-consumidor.md) | corporativa | Cada consumidor de IA tem um teto de gasto mensal, definido por quem responde por ele, e as chamadas são recusadas ao passar do teto. |
 
 O caminho da refatoração, com o piloto, as revisões e o registro do trabalho entregue ao agente de IA, está em [`docs/refactoring-plan.md`](docs/refactoring-plan.md).
